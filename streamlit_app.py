@@ -1,6 +1,7 @@
 import streamlit.components.v1 as components
 import hmac
 import hashlib
+import html
 import time
 from datetime import datetime, timedelta
 import extra_streamlit_components as stx
@@ -107,6 +108,28 @@ def format_percentage(value):
     return f"{value:.1%}"
 
 
+def render_financial_total(label, value, delta=None):
+    """Render a compact financial KPI without truncating the full value."""
+    safe_label = html.escape(str(label))
+    safe_value = html.escape(str(value))
+    delta_html = ""
+
+    if delta:
+        safe_delta = html.escape(str(delta))
+        delta_html = f'<div class="financial-total-delta">{safe_delta}</div>'
+
+    st.markdown(
+        f"""
+        <div class="financial-total-card">
+            <div class="financial-total-label">{safe_label}</div>
+            <div class="financial-total-value">{safe_value}</div>
+            {delta_html}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def percentage_change(current, previous):
     if not isinstance(current, (int, float)):
         return None
@@ -177,9 +200,16 @@ def unlock_financial_tab():
         )
         return False
 
+    if st.session_state.pop("financial_cookie_delete_pending", False):
+        if financial_cookie_manager.get(FINANCIAL_AUTH_COOKIE):
+            financial_cookie_manager.delete(
+                FINANCIAL_AUTH_COOKIE,
+                key="delete_financial_auth_cookie"
+            )
+
     saved_token = financial_cookie_manager.get(FINANCIAL_AUTH_COOKIE)
 
-    if valid_financial_auth_token(
+    if not st.session_state.get("financial_tab_force_locked", False) and valid_financial_auth_token(
         saved_token,
         expected_password,
         cookie_secret
@@ -187,15 +217,6 @@ def unlock_financial_tab():
         st.session_state["financial_tab_unlocked"] = True
 
     if st.session_state.get("financial_tab_unlocked", False):
-        if st.button("Lock Financial Tab", key="lock_financial_tab"):
-            if financial_cookie_manager.get(FINANCIAL_AUTH_COOKIE):
-                financial_cookie_manager.delete(
-                    FINANCIAL_AUTH_COOKIE,
-                    key="delete_financial_auth_cookie"
-                )
-            st.session_state["financial_tab_unlocked"] = False
-            st.session_state.pop("financial_tab_password", None)
-            return False
         return True
 
     st.info("Enter the Financial tab password to view this section.")
@@ -208,6 +229,7 @@ def unlock_financial_tab():
 
     if st.button("Unlock Financial Tab", key="unlock_financial_tab"):
         if hmac.compare_digest(entered_password, expected_password):
+            st.session_state["financial_tab_force_locked"] = False
             token = create_financial_auth_token(
                 expected_password,
                 cookie_secret
@@ -227,6 +249,24 @@ def unlock_financial_tab():
             st.error("Incorrect password.")
 
     return False
+
+
+def lock_financial_tab():
+    """Lock the Financial tab and remove its saved browser authorization."""
+    st.session_state["financial_tab_unlocked"] = False
+    st.session_state["financial_tab_force_locked"] = True
+    st.session_state["financial_cookie_delete_pending"] = True
+    st.session_state.pop("financial_tab_password", None)
+
+
+def render_financial_lock_control():
+    """Place the Financial tab lock control below all dashboard content."""
+    st.divider()
+    st.button(
+        "Lock Financial Tab",
+        key="lock_financial_tab",
+        on_click=lock_financial_tab,
+    )
 
 
 def render_social_program(workbook, sheet_name):
@@ -670,6 +710,54 @@ with financial_tab:
 
     st.header("💰 Financial")
 
+    st.markdown(
+        """
+        <style>
+        .financial-total-card {
+            min-height: 112px;
+            padding: 0.75rem 0.85rem;
+            border: 1px solid rgba(49, 51, 63, 0.16);
+            border-radius: 0.55rem;
+            background: rgba(255, 255, 255, 0.02);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            overflow: hidden;
+        }
+        .financial-total-label {
+            min-height: 2.3em;
+            color: rgba(49, 51, 63, 0.78);
+            font-size: 0.82rem;
+            line-height: 1.15;
+        }
+        .financial-total-value {
+            margin-top: 0.2rem;
+            color: rgb(49, 51, 63);
+            font-size: clamp(0.82rem, 1.35vw, 1.35rem);
+            font-weight: 600;
+            line-height: 1.25;
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+        .financial-total-delta {
+            margin-top: 0.25rem;
+            color: rgb(9, 131, 90);
+            font-size: 0.78rem;
+            line-height: 1.15;
+        }
+        @media (max-width: 900px) {
+            .financial-total-card {
+                min-height: 100px;
+            }
+            .financial-total-value {
+                font-size: 1rem;
+            }
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
     if unlock_financial_tab():
         try:
             financial_wb = load_financial_workbook_from_dropbox()
@@ -686,7 +774,7 @@ with financial_tab:
 
             st.caption(
                 "Financial statements and grants use the selected currency. "
-                "Shipment prices remain in the units reported in the workbook."
+                "Shipment prices remain in the units reported."
             )
 
             overview_view, profitability_view, shipments_view, grants_view = st.tabs(
@@ -730,31 +818,31 @@ with financial_tab:
                 kpi1, kpi2, kpi3, kpi4, kpi5 = st.columns(5)
 
                 with kpi1:
-                    st.metric(
+                    render_financial_total(
                         f"Total Revenue ({latest_year})",
                         format_financial_value(latest.get("Total Revenue"), currency),
                         f"{revenue_change:.1%} vs {previous_year}"
                         if revenue_change is not None else None
                     )
                 with kpi2:
-                    st.metric(
+                    render_financial_total(
                         f"Gross Profit ({latest_year})",
                         format_financial_value(latest.get("Gross Profit"), currency)
                     )
                 with kpi3:
-                    st.metric(
+                    render_financial_total(
                         f"Net Profit ({latest_year})",
                         format_financial_value(latest.get("Net Profit"), currency)
                     )
                 with kpi4:
-                    st.metric(
+                    render_financial_total(
                         "Gross Margin",
                         format_percentage(latest.get("Gross Margin")),
                         f"{gross_margin_change * 100:.1f} pts vs {previous_year}"
                         if gross_margin_change is not None else None
                     )
                 with kpi5:
-                    st.metric(
+                    render_financial_total(
                         "Net Margin",
                         format_percentage(latest.get("Net Percentage")),
                         f"{net_margin_change * 100:.1f} pts vs {previous_year}"
@@ -889,16 +977,20 @@ with financial_tab:
 
                     ship1, ship2, ship3, ship4 = st.columns(4)
                     with ship1:
-                        st.metric("Total KG", format_financial_value(total_kg))
+                        render_financial_total(
+                            "Total KG", format_financial_value(total_kg)
+                        )
                     with ship2:
-                        st.metric("Containers Shipped", format_financial_value(containers))
+                        render_financial_total(
+                            "Containers Shipped", format_financial_value(containers)
+                        )
                     with ship3:
-                        st.metric(
+                        render_financial_total(
                             "Weighted Avg. Price per KG",
                             format_financial_value(weighted_price, decimals=2)
                         )
                     with ship4:
-                        st.metric(
+                        render_financial_total(
                             "Weighted Avg. FTP per KG",
                             format_financial_value(weighted_ftp, decimals=2)
                         )
@@ -983,17 +1075,17 @@ with financial_tab:
 
                 grant1, grant2, grant3 = st.columns(3)
                 with grant1:
-                    st.metric(
+                    render_financial_total(
                         "Total Grant Revenue",
                         format_financial_value(total_grant_revenue, currency)
                     )
                 with grant2:
-                    st.metric(
+                    render_financial_total(
                         "Total Grant Expenses",
                         format_financial_value(total_grant_expenses, currency)
                     )
                 with grant3:
-                    st.metric(
+                    render_financial_total(
                         "Funding Gap",
                         format_financial_value(total_gap, currency)
                     )
@@ -1027,6 +1119,8 @@ with financial_tab:
                     f"Grant data is reported under {financial_data['grant_year']}. "
                     "USD values use that year's workbook exchange rate."
                 )
+
+            render_financial_lock_control()
 
 # ======================================================
 # PLASTICS
