@@ -1,8 +1,14 @@
 import streamlit.components.v1 as components
+import hmac
+import hashlib
+import time
+from datetime import datetime, timedelta
+import extra_streamlit_components as stx
 
 from dashboard_utils import (
     load_workbook_from_dropbox,
     load_social_workbook_from_dropbox,
+    load_financial_workbook_from_dropbox,
     get_sheet,
 )
 
@@ -13,6 +19,7 @@ from excel_parser import (
     social_employee_data,
     social_fair_trade_data,
     social_program_sheet_data,
+    financial_dashboard_data,
 )
 
 import streamlit as st
@@ -28,6 +35,12 @@ st.set_page_config(
     page_title="SPCL General Dashboard",
     page_icon="🌍",
     layout="wide"
+)
+
+FINANCIAL_AUTH_COOKIE = "spcl_financial_tab_auth"
+FINANCIAL_AUTH_DAYS = 30
+financial_cookie_manager = stx.CookieManager(
+    key="spcl_financial_cookie_manager"
 )
 
 DROPBOX_URL = (
@@ -77,6 +90,143 @@ def format_value(value):
         return f"{value:,.2f}"
 
     return str(value)
+
+
+def format_financial_value(value, currency=None, decimals=0):
+    if value is None:
+        return "—"
+    if not isinstance(value, (int, float)):
+        return str(value)
+    prefix = f"{currency} " if currency else ""
+    return f"{prefix}{value:,.{decimals}f}"
+
+
+def format_percentage(value):
+    if value is None or not isinstance(value, (int, float)):
+        return "—"
+    return f"{value:.1%}"
+
+
+def percentage_change(current, previous):
+    if not isinstance(current, (int, float)):
+        return None
+    if not isinstance(previous, (int, float)) or previous == 0:
+        return None
+    return (current / previous) - 1
+
+
+def create_financial_auth_token(password, cookie_secret):
+    """Create a signed token that expires after 30 days."""
+    expires_at = int(time.time()) + (FINANCIAL_AUTH_DAYS * 24 * 60 * 60)
+    password_version = hashlib.sha256(password.encode("utf-8")).hexdigest()[:16]
+    payload = f"{expires_at}:{password_version}"
+    signature = hmac.new(
+        cookie_secret.encode("utf-8"),
+        payload.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{payload}:{signature}"
+
+
+def valid_financial_auth_token(token, password, cookie_secret):
+    """Verify expiry, current password version, and HMAC signature."""
+    if not token or not isinstance(token, str):
+        return False
+
+    try:
+        expires_text, password_version, supplied_signature = token.split(":", 2)
+        expires_at = int(expires_text)
+    except (TypeError, ValueError):
+        return False
+
+    if expires_at <= int(time.time()):
+        return False
+
+    current_password_version = hashlib.sha256(
+        password.encode("utf-8")
+    ).hexdigest()[:16]
+
+    if not hmac.compare_digest(password_version, current_password_version):
+        return False
+
+    payload = f"{expires_at}:{password_version}"
+    expected_signature = hmac.new(
+        cookie_secret.encode("utf-8"),
+        payload.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    return hmac.compare_digest(supplied_signature, expected_signature)
+
+
+def unlock_financial_tab():
+    """Return True after password or a valid 30-day browser token."""
+    try:
+        expected_password = str(st.secrets["FINANCIAL_TAB_PASSWORD"])
+        cookie_secret = str(st.secrets["FINANCIAL_COOKIE_SECRET"])
+    except (KeyError, FileNotFoundError):
+        st.error(
+            "Financial access is not configured. Add FINANCIAL_TAB_PASSWORD "
+            "and FINANCIAL_COOKIE_SECRET to the app's Streamlit secrets."
+        )
+        return False
+
+    if len(cookie_secret) < 32:
+        st.error(
+            "FINANCIAL_COOKIE_SECRET must contain at least 32 characters."
+        )
+        return False
+
+    saved_token = financial_cookie_manager.get(FINANCIAL_AUTH_COOKIE)
+
+    if valid_financial_auth_token(
+        saved_token,
+        expected_password,
+        cookie_secret
+    ):
+        st.session_state["financial_tab_unlocked"] = True
+
+    if st.session_state.get("financial_tab_unlocked", False):
+        if st.button("Lock Financial Tab", key="lock_financial_tab"):
+            if financial_cookie_manager.get(FINANCIAL_AUTH_COOKIE):
+                financial_cookie_manager.delete(
+                    FINANCIAL_AUTH_COOKIE,
+                    key="delete_financial_auth_cookie"
+                )
+            st.session_state["financial_tab_unlocked"] = False
+            st.session_state.pop("financial_tab_password", None)
+            return False
+        return True
+
+    st.info("Enter the Financial tab password to view this section.")
+
+    entered_password = st.text_input(
+        "Financial tab password",
+        type="password",
+        key="financial_tab_password"
+    )
+
+    if st.button("Unlock Financial Tab", key="unlock_financial_tab"):
+        if hmac.compare_digest(entered_password, expected_password):
+            token = create_financial_auth_token(
+                expected_password,
+                cookie_secret
+            )
+            financial_cookie_manager.set(
+                FINANCIAL_AUTH_COOKIE,
+                token,
+                key="set_financial_auth_cookie",
+                expires_at=datetime.now() + timedelta(days=FINANCIAL_AUTH_DAYS),
+                max_age=FINANCIAL_AUTH_DAYS * 24 * 60 * 60,
+                secure=True,
+                same_site="strict",
+            )
+            st.session_state["financial_tab_unlocked"] = True
+            return True
+        else:
+            st.error("Incorrect password.")
+
+    return False
 
 
 def render_social_program(workbook, sheet_name):
@@ -520,7 +670,363 @@ with financial_tab:
 
     st.header("💰 Financial")
 
-    st.info("Coming soon.")
+    if unlock_financial_tab():
+        try:
+            financial_wb = load_financial_workbook_from_dropbox()
+            financial_data = financial_dashboard_data(financial_wb.active)
+        except Exception as e:
+            st.error(f"Financial workbook could not be loaded: {e}")
+        else:
+            currency = st.radio(
+                "Currency",
+                ["GHS", "USD"],
+                horizontal=True,
+                key="financial_currency"
+            )
+
+            st.caption(
+                "Financial statements and grants use the selected currency. "
+                "Shipment prices remain in the units reported in the workbook."
+            )
+
+            overview_view, profitability_view, shipments_view, grants_view = st.tabs(
+                ["Overview", "Profitability", "Shipments", "Grants"]
+            )
+
+            years = financial_data["years"]
+            latest_year = max(years)
+            previous_year = sorted(years)[-2] if len(years) > 1 else None
+
+            def metric_value(year, metric):
+                return financial_data["financials"].get(
+                    year, {}
+                ).get(currency, {}).get(metric)
+
+            with overview_view:
+                latest = financial_data["financials"][latest_year][currency]
+                previous = (
+                    financial_data["financials"].get(previous_year, {}).get(currency, {})
+                    if previous_year is not None
+                    else {}
+                )
+
+                revenue_change = percentage_change(
+                    latest.get("Total Revenue"),
+                    previous.get("Total Revenue")
+                )
+                gross_margin_change = (
+                    latest.get("Gross Margin") - previous.get("Gross Margin")
+                    if isinstance(latest.get("Gross Margin"), (int, float))
+                    and isinstance(previous.get("Gross Margin"), (int, float))
+                    else None
+                )
+                net_margin_change = (
+                    latest.get("Net Percentage") - previous.get("Net Percentage")
+                    if isinstance(latest.get("Net Percentage"), (int, float))
+                    and isinstance(previous.get("Net Percentage"), (int, float))
+                    else None
+                )
+
+                kpi1, kpi2, kpi3, kpi4, kpi5 = st.columns(5)
+
+                with kpi1:
+                    st.metric(
+                        f"Total Revenue ({latest_year})",
+                        format_financial_value(latest.get("Total Revenue"), currency),
+                        f"{revenue_change:.1%} vs {previous_year}"
+                        if revenue_change is not None else None
+                    )
+                with kpi2:
+                    st.metric(
+                        f"Gross Profit ({latest_year})",
+                        format_financial_value(latest.get("Gross Profit"), currency)
+                    )
+                with kpi3:
+                    st.metric(
+                        f"Net Profit ({latest_year})",
+                        format_financial_value(latest.get("Net Profit"), currency)
+                    )
+                with kpi4:
+                    st.metric(
+                        "Gross Margin",
+                        format_percentage(latest.get("Gross Margin")),
+                        f"{gross_margin_change * 100:.1f} pts vs {previous_year}"
+                        if gross_margin_change is not None else None
+                    )
+                with kpi5:
+                    st.metric(
+                        "Net Margin",
+                        format_percentage(latest.get("Net Percentage")),
+                        f"{net_margin_change * 100:.1f} pts vs {previous_year}"
+                        if net_margin_change is not None else None
+                    )
+
+                trend_rows = []
+                for year in years:
+                    values = financial_data["financials"][year][currency]
+                    trend_rows.append({
+                        "Year": str(year),
+                        "Total Revenue": values.get("Total Revenue"),
+                        "Gross Profit": values.get("Gross Profit"),
+                        "Net Profit": values.get("Net Profit"),
+                        "Gross Margin (%)": (
+                            values.get("Gross Margin") * 100
+                            if isinstance(values.get("Gross Margin"), (int, float))
+                            else None
+                        ),
+                        "Net Margin (%)": (
+                            values.get("Net Percentage") * 100
+                            if isinstance(values.get("Net Percentage"), (int, float))
+                            else None
+                        ),
+                    })
+
+                trend_df = pd.DataFrame(trend_rows).set_index("Year")
+                chart_left, chart_right = st.columns(2)
+
+                with chart_left:
+                    st.subheader(f"Profit Trend ({currency})")
+                    st.line_chart(
+                        trend_df[["Total Revenue", "Gross Profit", "Net Profit"]],
+                        use_container_width=True
+                    )
+
+                with chart_right:
+                    st.subheader("Margin Trend (%)")
+                    st.line_chart(
+                        trend_df[["Gross Margin (%)", "Net Margin (%)"]],
+                        use_container_width=True
+                    )
+
+                with st.expander("Exchange rates used"):
+                    rate_rows = [
+                        {
+                            "Year": year,
+                            "GHS per USD": financial_data["exchange_rates"].get(year),
+                        }
+                        for year in years
+                    ]
+                    st.dataframe(
+                        pd.DataFrame(rate_rows),
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+            with profitability_view:
+                profitability_rows = []
+
+                for year in years:
+                    values = financial_data["financials"][year][currency]
+                    profitability_rows.append({
+                        "Year": str(year),
+                        "Total Revenue": values.get("Total Revenue"),
+                        "Cost of Goods Sold": values.get("Cost of Goods Sold"),
+                        "Gross Profit": values.get("Gross Profit"),
+                        "Net Profit": values.get("Net Profit"),
+                        "Gross Margin (%)": (
+                            values.get("Gross Margin") * 100
+                            if isinstance(values.get("Gross Margin"), (int, float))
+                            else None
+                        ),
+                        "Net Margin (%)": (
+                            values.get("Net Percentage") * 100
+                            if isinstance(values.get("Net Percentage"), (int, float))
+                            else None
+                        ),
+                    })
+
+                profitability_df = pd.DataFrame(profitability_rows).set_index("Year")
+
+                st.subheader(f"Revenue and Profitability ({currency})")
+                st.bar_chart(
+                    profitability_df[
+                        ["Total Revenue", "Cost of Goods Sold", "Gross Profit", "Net Profit"]
+                    ],
+                    use_container_width=True
+                )
+
+                st.subheader("Annual Financial Summary")
+                st.dataframe(
+                    profitability_df.reset_index(),
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "Total Revenue": st.column_config.NumberColumn(format="%.0f"),
+                        "Cost of Goods Sold": st.column_config.NumberColumn(format="%.0f"),
+                        "Gross Profit": st.column_config.NumberColumn(format="%.0f"),
+                        "Net Profit": st.column_config.NumberColumn(format="%.0f"),
+                        "Gross Margin (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                        "Net Margin (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                    }
+                )
+
+            with shipments_view:
+                shipment_year = st.selectbox(
+                    "Shipment Year",
+                    sorted(financial_data["shipments"].keys(), reverse=True),
+                    key="financial_shipment_year"
+                )
+
+                shipment_df = pd.DataFrame(
+                    financial_data["shipments"].get(shipment_year, [])
+                )
+
+                if shipment_df.empty:
+                    st.info("No shipment data is available for this year.")
+                else:
+                    total_kg = shipment_df["Total KG"].dropna().sum()
+                    containers = shipment_df["Containers Shipped"].dropna().sum()
+                    weighted_price = (
+                        (shipment_df["Cost per KG"] * shipment_df["Total KG"]).sum()
+                        / total_kg
+                        if total_kg else None
+                    )
+                    weighted_ftp = (
+                        (shipment_df["Fair Trade Premium"] * shipment_df["Total KG"]).sum()
+                        / total_kg
+                        if total_kg else None
+                    )
+
+                    ship1, ship2, ship3, ship4 = st.columns(4)
+                    with ship1:
+                        st.metric("Total KG", format_financial_value(total_kg))
+                    with ship2:
+                        st.metric("Containers Shipped", format_financial_value(containers))
+                    with ship3:
+                        st.metric(
+                            "Weighted Avg. Price per KG",
+                            format_financial_value(weighted_price, decimals=2)
+                        )
+                    with ship4:
+                        st.metric(
+                            "Weighted Avg. FTP per KG",
+                            format_financial_value(weighted_ftp, decimals=2)
+                        )
+
+                    shipment_chart_df = shipment_df.set_index("Customer")
+                    shipment_left, shipment_right = st.columns(2)
+
+                    with shipment_left:
+                        st.subheader("Total KG by Customer")
+                        st.bar_chart(
+                            shipment_chart_df[["Total KG"]],
+                            use_container_width=True
+                        )
+
+                    with shipment_right:
+                        st.subheader("Containers Shipped by Customer")
+                        st.bar_chart(
+                            shipment_chart_df[["Containers Shipped"]],
+                            use_container_width=True
+                        )
+
+                    st.subheader("Shipment Detail")
+                    st.dataframe(
+                        shipment_df,
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Cost per KG": st.column_config.NumberColumn(format="%.2f"),
+                            "Fair Trade Premium": st.column_config.NumberColumn(format="%.2f"),
+                            "Containers Shipped": st.column_config.NumberColumn(format="%.0f"),
+                            "Containers on Order": st.column_config.NumberColumn(format="%.0f"),
+                            "Total KG": st.column_config.NumberColumn(format="%.0f"),
+                        }
+                    )
+
+                    if financial_data["notes"]:
+                        st.caption(" ".join(financial_data["notes"]))
+
+            with grants_view:
+                exchange_rate = financial_data["exchange_rates"].get(
+                    financial_data["grant_year"]
+                )
+                conversion = (
+                    1 / exchange_rate
+                    if currency == "USD" and isinstance(exchange_rate, (int, float))
+                    and exchange_rate != 0
+                    else 1
+                )
+
+                grant_rows = []
+                for grant in financial_data["grants"]:
+                    revenue = grant.get("Grant Revenue")
+                    expenses = grant.get("Grant Expenses")
+                    converted_revenue = (
+                        revenue * conversion if isinstance(revenue, (int, float)) else None
+                    )
+                    converted_expenses = (
+                        expenses * conversion if isinstance(expenses, (int, float)) else None
+                    )
+                    grant_rows.append({
+                        "Grantee": grant["Grantee"],
+                        "Purpose": grant["Purpose"],
+                        "Grant Revenue": converted_revenue,
+                        "Grant Expenses": converted_expenses,
+                        "Funding Gap": (
+                            converted_expenses - converted_revenue
+                            if converted_revenue is not None
+                            and converted_expenses is not None
+                            else None
+                        ),
+                    })
+
+                grants_df = pd.DataFrame(grant_rows)
+                reported_grants = grants_df.dropna(
+                    subset=["Grant Revenue", "Grant Expenses"],
+                    how="all"
+                )
+
+                total_grant_revenue = reported_grants["Grant Revenue"].sum()
+                total_grant_expenses = reported_grants["Grant Expenses"].sum()
+                total_gap = total_grant_expenses - total_grant_revenue
+
+                grant1, grant2, grant3 = st.columns(3)
+                with grant1:
+                    st.metric(
+                        "Total Grant Revenue",
+                        format_financial_value(total_grant_revenue, currency)
+                    )
+                with grant2:
+                    st.metric(
+                        "Total Grant Expenses",
+                        format_financial_value(total_grant_expenses, currency)
+                    )
+                with grant3:
+                    st.metric(
+                        "Funding Gap",
+                        format_financial_value(total_gap, currency)
+                    )
+
+                if not reported_grants.empty:
+                    grant_chart_df = reported_grants.copy()
+                    grant_chart_df["Grant"] = (
+                        grant_chart_df["Grantee"] + " — " + grant_chart_df["Purpose"]
+                    )
+                    st.subheader(f"Grant Revenue and Expenses ({currency})")
+                    st.bar_chart(
+                        grant_chart_df.set_index("Grant")[
+                            ["Grant Revenue", "Grant Expenses"]
+                        ],
+                        use_container_width=True
+                    )
+
+                st.subheader("Grant Detail")
+                st.dataframe(
+                    grants_df,
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "Grant Revenue": st.column_config.NumberColumn(format="%.0f"),
+                        "Grant Expenses": st.column_config.NumberColumn(format="%.0f"),
+                        "Funding Gap": st.column_config.NumberColumn(format="%.0f"),
+                    }
+                )
+
+                st.caption(
+                    f"Grant data is reported under {financial_data['grant_year']}. "
+                    "USD values use that year's workbook exchange rate."
+                )
 
 # ======================================================
 # PLASTICS

@@ -275,3 +275,97 @@ def social_program_sheet_data(sheet):
         "responsible": responsible,
         "records": records,
     }
+
+
+# ==================================================================
+# FINANCIAL — separate SPCL_FinancialData.xlsx workbook
+# ==================================================================
+
+def financial_dashboard_data(sheet):
+    """Parse annual financials, customer shipments, and grants."""
+    financials = {}
+    exchange_rates = {}
+    year_blocks = []
+
+    for column in range(2, sheet.max_column + 1):
+        year_value = sheet.cell(row=5, column=column).value
+        currency = clean(sheet.cell(row=6, column=column).value)
+
+        if not isinstance(year_value, (int, float)):
+            continue
+        if currency not in ["GHS", "USD"]:
+            continue
+
+        year = int(year_value)
+        financials.setdefault(year, {})
+        financials[year].setdefault(currency, {})
+
+        for row in range(7, 15):
+            metric = clean(sheet.cell(row=row, column=1).value)
+            financials[year][currency][metric] = sheet.cell(
+                row=row,
+                column=column
+            ).value
+
+        if currency == "USD":
+            exchange_rates[year] = sheet.cell(row=4, column=column).value
+
+        if currency == "GHS":
+            year_blocks.append((year, column))
+
+    shipments = {}
+
+    for year, start_column in year_blocks:
+        shipments[year] = []
+
+        for column in range(start_column, start_column + 3):
+            customer = clean(sheet.cell(row=16, column=column).value)
+            if not customer:
+                continue
+
+            shipments[year].append({
+                "Customer": customer,
+                "Cost per KG": sheet.cell(row=17, column=column).value,
+                "Fair Trade Premium": sheet.cell(row=18, column=column).value,
+                "Containers Shipped": sheet.cell(row=19, column=column).value,
+                "Containers on Order": sheet.cell(row=20, column=column).value,
+                "Total KG": sheet.cell(row=21, column=column).value,
+                "Freight Included": clean(
+                    sheet.cell(row=22, column=column).value
+                ).title(),
+            })
+
+    grant_year = max(financials.keys()) if financials else None
+    grants = []
+
+    for column in range(2, 5):
+        grantee = clean(sheet.cell(row=25, column=column).value)
+        purpose = clean(sheet.cell(row=26, column=column).value)
+        revenue = sheet.cell(row=27, column=column).value
+        expenses = sheet.cell(row=28, column=column).value
+
+        if not any([grantee, purpose, revenue is not None, expenses is not None]):
+            continue
+
+        grants.append({
+            "Grantee": grantee or "Not specified",
+            "Purpose": purpose or "Not specified",
+            "Grant Revenue": revenue,
+            "Grant Expenses": expenses,
+        })
+
+    notes = []
+    for column in range(1, sheet.max_column + 1):
+        note = clean(sheet.cell(row=23, column=column).value)
+        if note:
+            notes.append(note)
+
+    return {
+        "years": sorted(financials.keys()),
+        "financials": financials,
+        "exchange_rates": exchange_rates,
+        "shipments": shipments,
+        "grant_year": grant_year,
+        "grants": grants,
+        "notes": notes,
+    }
