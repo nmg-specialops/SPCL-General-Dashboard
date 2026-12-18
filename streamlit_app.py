@@ -572,9 +572,8 @@ with production_tab:
     )
 
     components.iframe(
-        "https://charts.serendipalm.com/",
-        width=1400,
-        height=2400,
+        "https://charts.serendipalm.com/?embed=true",
+        height=2800,
         scrolling=True
     )
 
