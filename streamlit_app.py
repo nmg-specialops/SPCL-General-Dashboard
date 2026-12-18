@@ -177,6 +177,21 @@ def render_grant_summary_box(grant):
     )
 
 
+def render_summary_card(label, value="—", note="", accent="#4C78A8", placeholder=False):
+    """Render a compact executive-summary card."""
+    card_class = "summary-card summary-placeholder" if placeholder else "summary-card"
+    st.markdown(
+        f"""
+        <div class="{card_class}" style="--summary-accent: {accent};">
+            <div class="summary-card-label">{html.escape(str(label))}</div>
+            <div class="summary-card-value">{html.escape(str(value))}</div>
+            <div class="summary-card-note">{html.escape(str(note))}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def percentage_change(current, previous):
     if not isinstance(current, (int, float)):
         return None
@@ -396,7 +411,327 @@ with summary_tab:
 
     st.header("Executive Summary")
 
-    st.info("Summary dashboard will be added after all sections are complete.")
+    st.caption(
+        "A cross-functional view of SPCL performance. Available indicators are "
+        "shown from the connected workbooks; remaining cards are placeholders."
+    )
+
+    st.markdown(
+        """
+        <style>
+        .summary-card {
+            min-height: 138px;
+            margin-bottom: 0.8rem;
+            padding: 0.9rem 1rem;
+            border: 1px solid rgba(49, 51, 63, 0.14);
+            border-top: 4px solid var(--summary-accent);
+            border-radius: 0.65rem;
+            background: rgba(255, 255, 255, 0.03);
+        }
+        .summary-card-label {
+            min-height: 2.3em;
+            color: rgba(49, 51, 63, 0.72);
+            font-size: 0.82rem;
+            font-weight: 600;
+            line-height: 1.2;
+        }
+        .summary-card-value {
+            margin-top: 0.35rem;
+            color: rgb(49, 51, 63);
+            font-size: clamp(1.15rem, 1.7vw, 1.65rem);
+            font-weight: 700;
+            line-height: 1.2;
+            overflow-wrap: anywhere;
+        }
+        .summary-card-note {
+            margin-top: 0.45rem;
+            color: rgba(49, 51, 63, 0.66);
+            font-size: 0.75rem;
+            line-height: 1.25;
+        }
+        .summary-placeholder {
+            border-style: dashed;
+            background: rgba(49, 51, 63, 0.025);
+        }
+        .summary-placeholder .summary-card-value {
+            color: rgba(49, 51, 63, 0.62);
+            font-size: 1.05rem;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    summary_values = {
+        "agriculture_year": None,
+        "total_land": None,
+        "certified": None,
+        "in_conversion": None,
+        "palm": None,
+        "conservation": None,
+        "roc": None,
+        "employee_year": None,
+        "employees": None,
+        "male": None,
+        "female": None,
+        "fair_trade_year": None,
+        "fair_trade_spending": None,
+    }
+
+    if workbook_loaded:
+        try:
+            summary_agri_sheet = get_sheet(wb, "Agriculture")
+            summary_agri_structure = agriculture_structure(summary_agri_sheet)
+            summary_project = summary_agri_structure["projects"].get(
+                "All Projects", {}
+            )
+
+            if not summary_project.get("column"):
+                summary_project = summary_agri_structure["projects"].get(
+                    "Serendipalm", {}
+                )
+
+            summary_base_column = summary_project.get("column")
+            summary_years = sorted(
+                {
+                    int(year)
+                    for year in summary_project.get("years", [])
+                    if isinstance(year, (int, float))
+                },
+                reverse=True,
+            )
+
+            for summary_year in summary_years:
+                if summary_base_column is None:
+                    break
+                summary_column = get_column(summary_base_column, summary_year)
+                if summary_column is None:
+                    continue
+
+                candidate_values = {
+                    "total_land": get_metric(
+                        summary_agri_sheet,
+                        "Total Land Surface (Ha)",
+                        summary_column,
+                    ),
+                    "certified": get_metric(
+                        summary_agri_sheet,
+                        "Certified Organic (Ha)",
+                        summary_column,
+                    ),
+                    "in_conversion": get_metric(
+                        summary_agri_sheet,
+                        "In Conversion (Ha)",
+                        summary_column,
+                    ),
+                    "palm": get_metric(
+                        summary_agri_sheet,
+                        "Palm Area (Ha)",
+                        summary_column,
+                    ),
+                    "conservation": get_metric(
+                        summary_agri_sheet,
+                        "Conservation Area (Ha)",
+                        summary_column,
+                    ),
+                    "roc": get_metric(
+                        summary_agri_sheet,
+                        "ROC (Ha)",
+                        summary_column,
+                    ),
+                }
+
+                if any(value not in [None, ""] for value in candidate_values.values()):
+                    summary_values.update(candidate_values)
+                    summary_values["agriculture_year"] = summary_year
+                    break
+
+            summary_employee_data = social_employee_data(
+                get_sheet(social_wb, "Employees")
+            )
+            if summary_employee_data:
+                employee_year = max(summary_employee_data.keys())
+                employee_total = next(
+                    (
+                        item for item in summary_employee_data[employee_year]
+                        if item["Type"] == "Total"
+                    ),
+                    {"Male": 0, "Female": 0},
+                )
+                summary_values["employee_year"] = employee_year
+                summary_values["male"] = employee_total["Male"]
+                summary_values["female"] = employee_total["Female"]
+                summary_values["employees"] = (
+                    employee_total["Male"] + employee_total["Female"]
+                )
+
+            summary_fair_trade_data = social_fair_trade_data(
+                get_sheet(social_wb, "FTP")
+            )
+            if summary_fair_trade_data:
+                fair_trade_year = max(summary_fair_trade_data.keys())
+                fair_trade_total = next(
+                    (
+                        item["Amount"]
+                        for item in summary_fair_trade_data[fair_trade_year]
+                        if item["Category"] == "Total"
+                    ),
+                    None,
+                )
+                summary_values["fair_trade_year"] = fair_trade_year
+                summary_values["fair_trade_spending"] = fair_trade_total
+        except Exception as summary_error:
+            st.warning(
+                "Some summary indicators could not be loaded. Detailed tabs "
+                f"remain available. ({summary_error})"
+            )
+
+    st.subheader("At a Glance")
+    glance1, glance2, glance3, glance4 = st.columns(4)
+    with glance1:
+        render_summary_card(
+            "Total Land Surface",
+            format_value(summary_values["total_land"]),
+            f"Ha · Agriculture {summary_values['agriculture_year'] or 'year pending'}",
+            "#5B8E3E",
+        )
+    with glance2:
+        render_summary_card(
+            "Certified Organic",
+            format_value(summary_values["certified"]),
+            f"Ha · Agriculture {summary_values['agriculture_year'] or 'year pending'}",
+            "#76A85B",
+        )
+    with glance3:
+        render_summary_card(
+            "Total Employees",
+            format_value(summary_values["employees"]),
+            f"Social {summary_values['employee_year'] or 'year pending'}",
+            "#4C78A8",
+        )
+    with glance4:
+        render_summary_card(
+            "Fair Trade Premium Spending",
+            format_value(summary_values["fair_trade_spending"]),
+            f"Reported amount · {summary_values['fair_trade_year'] or 'year pending'}",
+            "#D39B2A",
+        )
+
+    st.subheader("Agriculture Highlights")
+    agri1, agri2, agri3, agri4 = st.columns(4)
+    agriculture_note = (
+        f"Ha · {summary_values['agriculture_year']}"
+        if summary_values["agriculture_year"]
+        else "Data connection pending"
+    )
+    with agri1:
+        render_summary_card(
+            "In Conversion",
+            format_value(summary_values["in_conversion"]),
+            agriculture_note,
+            "#B3A64A",
+        )
+    with agri2:
+        render_summary_card(
+            "Palm Area",
+            format_value(summary_values["palm"]),
+            agriculture_note,
+            "#5B8E3E",
+        )
+    with agri3:
+        render_summary_card(
+            "Conservation Area",
+            format_value(summary_values["conservation"]),
+            agriculture_note,
+            "#3B8C73",
+        )
+    with agri4:
+        render_summary_card(
+            "ROC Area",
+            format_value(summary_values["roc"]),
+            agriculture_note,
+            "#6E9E58",
+        )
+
+    st.subheader("Social Highlights")
+    social1, social2, social3, social4 = st.columns(4)
+    employee_note = f"Employees · {summary_values['employee_year'] or 'year pending'}"
+    with social1:
+        render_summary_card(
+            "Male Employees",
+            format_value(summary_values["male"]),
+            employee_note,
+            "#4C78A8",
+        )
+    with social2:
+        render_summary_card(
+            "Female Employees",
+            format_value(summary_values["female"]),
+            employee_note,
+            "#B279A2",
+        )
+    with social3:
+        render_summary_card(
+            "Wages & Benefits",
+            "Placeholder",
+            "Summary KPI to be defined",
+            "#72B7B2",
+            placeholder=True,
+        )
+    with social4:
+        render_summary_card(
+            "Program Outcomes",
+            "Placeholder",
+            "Cross-program KPI to be defined",
+            "#72B7B2",
+            placeholder=True,
+        )
+
+    st.subheader("Production & Quality")
+    production1, production2, production3 = st.columns(3)
+    with production1:
+        render_summary_card(
+            "Average FFA",
+            "Placeholder",
+            "Available in the Production tab; summary feed pending",
+            "#E45756",
+            placeholder=True,
+        )
+    with production2:
+        render_summary_card(
+            "Weekly FFB Supply",
+            "Placeholder",
+            "Available in the Production tab; summary feed pending",
+            "#4C78A8",
+            placeholder=True,
+        )
+    with production3:
+        render_summary_card(
+            "Moisture",
+            "Placeholder",
+            "Available in the Production tab; summary feed pending",
+            "#F58518",
+            placeholder=True,
+        )
+
+    st.subheader("Additional Areas")
+    future1, future2 = st.columns(2)
+    with future1:
+        render_summary_card(
+            "Financial Performance",
+            "Protected",
+            "Open the password-protected Financial tab to view",
+            "#7A6FA8",
+            placeholder=True,
+        )
+    with future2:
+        render_summary_card(
+            "Plastics",
+            "Placeholder",
+            "Data source and summary indicators to be added",
+            "#5AAE8A",
+            placeholder=True,
+        )
 
 # ======================================================
 # AGRICULTURE
