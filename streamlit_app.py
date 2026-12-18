@@ -1635,24 +1635,6 @@ with financial_tab:
                         with summary_columns[index % 2]:
                             render_grant_summary_box(grant)
 
-                    st.subheader("Grant Detail")
-                    st.dataframe(
-                        grants_df,
-                        use_container_width=True,
-                        hide_index=True,
-                        column_config={
-                            "Grant Funding from Funder": st.column_config.NumberColumn(
-                                format="%,.0f"
-                            ),
-                            "Matching Funds by Serendipalm": (
-                                st.column_config.NumberColumn(format="%,.0f")
-                            ),
-                            "Total Project Value": st.column_config.NumberColumn(
-                                format="%,.0f"
-                            ),
-                        }
-                    )
-
                     st.caption(
                         "Grant data is pulled from the Grants worksheet. "
                         "Amounts are shown in the source currency entered there."
