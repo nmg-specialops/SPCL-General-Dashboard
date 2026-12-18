@@ -1561,7 +1561,10 @@ with financial_tab:
                     )
 
                     contribution_chart_df = (
-                        annual_contributions_df[
+                        annual_contributions_df.sort_values(
+                            ["Year", "Funder"],
+                            na_position="last",
+                        )[
                             ["Funder", "Year"] + contribution_order
                         ]
                         .melt(
@@ -1570,17 +1573,27 @@ with financial_tab:
                             value_name="Amount",
                         )
                     )
+                    contribution_chart_df["Year and Funder"] = (
+                        contribution_chart_df["Year"].fillna("Year not specified")
+                        .astype(str)
+                        + " · "
+                        + contribution_chart_df["Funder"]
+                    )
+                    year_funder_order = list(dict.fromkeys(
+                        contribution_chart_df["Year and Funder"].tolist()
+                    ))
                     st.subheader(
                         f"Annual Grant and Matching Funds ({grant_currency})"
                     )
-                    contribution_chart_base = (
+                    contribution_chart = (
                         alt.Chart(contribution_chart_df)
                         .mark_bar()
                         .encode(
                             x=alt.X(
-                                "Year:O",
-                                title="Year",
-                                sort="ascending",
+                                "Year and Funder:N",
+                                title="Year · Funder",
+                                sort=year_funder_order,
+                                axis=alt.Axis(labelAngle=-35),
                             ),
                             y=alt.Y("Amount:Q", title=grant_currency),
                             color=alt.Color(
@@ -1609,24 +1622,8 @@ with financial_tab:
                                 ),
                             ],
                         )
-                        .properties(height=260)
+                        .properties(height=420)
                     )
-                    if (
-                        grant_selection == "All Grants"
-                        and annual_contributions_df["Funder"].nunique() > 1
-                    ):
-                        contribution_chart = contribution_chart_base.facet(
-                            facet=alt.Facet(
-                                "Funder:N",
-                                title=None,
-                                sort=grant_names,
-                            ),
-                            columns=2,
-                        )
-                    else:
-                        contribution_chart = contribution_chart_base.properties(
-                            title=selected_grants[0]["Funder"]
-                        )
                     st.altair_chart(
                         contribution_chart,
                         use_container_width=True,

@@ -331,8 +331,44 @@ def _grant_number(value):
         return None
     if isinstance(value, (int, float)):
         return value
+
+    raw_text = clean(value)
+    if raw_text.startswith("=") and not raw_text[1:].replace(".", "").replace(
+        ",", ""
+    ).isdigit():
+        return None
+
+    is_negative = raw_text.startswith("(") and raw_text.endswith(")")
+    numeric_text = "".join(
+        character
+        for character in raw_text
+        if character.isdigit() or character in [".", ",", "-"]
+    )
+    if not numeric_text or numeric_text == "-":
+        return None
+
+    # Support both 50,000.00 and European-style 50.000,00 values.
+    if "," in numeric_text and "." in numeric_text:
+        if numeric_text.rfind(",") > numeric_text.rfind("."):
+            numeric_text = numeric_text.replace(".", "").replace(",", ".")
+        else:
+            numeric_text = numeric_text.replace(",", "")
+    elif "," in numeric_text:
+        comma_parts = numeric_text.split(",")
+        if len(comma_parts) == 2 and len(comma_parts[-1]) in [1, 2]:
+            numeric_text = numeric_text.replace(",", ".")
+        else:
+            numeric_text = numeric_text.replace(",", "")
+    elif "." in numeric_text:
+        dot_parts = numeric_text.split(".")
+        if len(dot_parts) > 2 or (
+            len(dot_parts) == 2 and len(dot_parts[-1]) == 3
+        ):
+            numeric_text = numeric_text.replace(".", "")
+
     try:
-        return float(clean(value).replace(",", "").replace("€", ""))
+        parsed_value = float(numeric_text)
+        return -abs(parsed_value) if is_negative else parsed_value
     except ValueError:
         return None
 
@@ -389,7 +425,7 @@ def grants_sheet_data(sheet):
     # A = Year, B = Funder, C = grant value from funder,
     # D = matching funds by Serendipalm, E = Purpose.
     positional_grants = []
-    for row in range(1, sheet.max_row + 1):
+    for row in range(6, sheet.max_row + 1):
         year_value = sheet.cell(row=row, column=1).value
         funder = clean(sheet.cell(row=row, column=2).value)
         funder_contribution = _grant_number(
