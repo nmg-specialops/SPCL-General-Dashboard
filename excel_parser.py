@@ -354,11 +354,14 @@ def financial_dashboard_data(sheet):
             "Grant Expenses": expenses,
         })
 
-    notes = []
-    for column in range(1, sheet.max_column + 1):
-        note = clean(sheet.cell(row=23, column=column).value)
-        if note:
-            notes.append(note)
+    shipment_notes = {}
+    for year, start_column in year_blocks:
+        year_notes = []
+        for column in range(start_column, start_column + 3):
+            note = clean(sheet.cell(row=23, column=column).value)
+            if note and note not in year_notes:
+                year_notes.append(note)
+        shipment_notes[year] = year_notes
 
     return {
         "years": sorted(financials.keys()),
@@ -367,5 +370,5 @@ def financial_dashboard_data(sheet):
         "shipments": shipments,
         "grant_year": grant_year,
         "grants": grants,
-        "notes": notes,
+        "shipment_notes": shipment_notes,
     }

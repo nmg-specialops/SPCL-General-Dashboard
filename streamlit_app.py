@@ -25,6 +25,7 @@ from excel_parser import (
 
 import streamlit as st
 import pandas as pd
+import altair as alt
 import requests
 from io import BytesIO
 
@@ -773,8 +774,8 @@ with financial_tab:
             )
 
             st.caption(
-                "Financial statements and grants use the selected currency. "
-                "Shipment prices remain in the units reported."
+                "Financial statements use the selected currency. Grant values "
+                "are reported in EUR. Shipment prices remain in the units reported."
             )
 
             overview_view, profitability_view, shipments_view, grants_view = st.tabs(
@@ -874,9 +875,46 @@ with financial_tab:
 
                 with chart_left:
                     st.subheader(f"Profit Trend ({currency})")
-                    st.line_chart(
-                        trend_df[["Total Revenue", "Gross Profit", "Net Profit"]],
-                        use_container_width=True
+                    profit_series_order = [
+                        "Total Revenue",
+                        "Gross Profit",
+                        "Net Profit",
+                    ]
+                    profit_chart_df = (
+                        trend_df[profit_series_order]
+                        .reset_index()
+                        .melt(
+                            id_vars="Year",
+                            var_name="Metric",
+                            value_name="Amount",
+                        )
+                    )
+                    profit_chart = (
+                        alt.Chart(profit_chart_df)
+                        .mark_line(point=True)
+                        .encode(
+                            x=alt.X("Year:O", title="Year", sort=[str(y) for y in years]),
+                            y=alt.Y("Amount:Q", title=currency),
+                            color=alt.Color(
+                                "Metric:N",
+                                title=None,
+                                sort=profit_series_order,
+                                scale=alt.Scale(
+                                    domain=profit_series_order,
+                                    range=["#4C78A8", "#54A24B", "#E45756"],
+                                ),
+                            ),
+                            tooltip=[
+                                alt.Tooltip("Year:O", title="Year"),
+                                alt.Tooltip("Metric:N", title="Metric"),
+                                alt.Tooltip("Amount:Q", title=currency, format=",.0f"),
+                            ],
+                        )
+                        .properties(height=350)
+                    )
+                    st.altair_chart(
+                        profit_chart,
+                        use_container_width=True,
                     )
 
                 with chart_right:
@@ -926,11 +964,56 @@ with financial_tab:
                 profitability_df = pd.DataFrame(profitability_rows).set_index("Year")
 
                 st.subheader(f"Revenue and Profitability ({currency})")
-                st.bar_chart(
-                    profitability_df[
-                        ["Total Revenue", "Cost of Goods Sold", "Gross Profit", "Net Profit"]
-                    ],
-                    use_container_width=True
+                profitability_series_order = [
+                    "Total Revenue",
+                    "Cost of Goods Sold",
+                    "Gross Profit",
+                    "Net Profit",
+                ]
+                profitability_chart_df = (
+                    profitability_df[profitability_series_order]
+                    .reset_index()
+                    .melt(
+                        id_vars="Year",
+                        var_name="Metric",
+                        value_name="Amount",
+                    )
+                )
+                profitability_chart = (
+                    alt.Chart(profitability_chart_df)
+                    .mark_bar()
+                    .encode(
+                        x=alt.X("Year:O", title="Year", sort=[str(y) for y in years]),
+                        y=alt.Y("Amount:Q", title=currency),
+                        color=alt.Color(
+                            "Metric:N",
+                            title=None,
+                            sort=profitability_series_order,
+                            scale=alt.Scale(
+                                domain=profitability_series_order,
+                                range=[
+                                    "#4C78A8",
+                                    "#F58518",
+                                    "#54A24B",
+                                    "#E45756",
+                                ],
+                            ),
+                        ),
+                        xOffset=alt.XOffset(
+                            "Metric:N",
+                            sort=profitability_series_order,
+                        ),
+                        tooltip=[
+                            alt.Tooltip("Year:O", title="Year"),
+                            alt.Tooltip("Metric:N", title="Metric"),
+                            alt.Tooltip("Amount:Q", title=currency, format=",.0f"),
+                        ],
+                    )
+                    .properties(height=400)
+                )
+                st.altair_chart(
+                    profitability_chart,
+                    use_container_width=True,
                 )
 
                 st.subheader("Annual Financial Summary")
@@ -939,10 +1022,10 @@ with financial_tab:
                     use_container_width=True,
                     hide_index=True,
                     column_config={
-                        "Total Revenue": st.column_config.NumberColumn(format="%.0f"),
-                        "Cost of Goods Sold": st.column_config.NumberColumn(format="%.0f"),
-                        "Gross Profit": st.column_config.NumberColumn(format="%.0f"),
-                        "Net Profit": st.column_config.NumberColumn(format="%.0f"),
+                        "Total Revenue": st.column_config.NumberColumn(format="%,.0f"),
+                        "Cost of Goods Sold": st.column_config.NumberColumn(format="%,.0f"),
+                        "Gross Profit": st.column_config.NumberColumn(format="%,.0f"),
+                        "Net Profit": st.column_config.NumberColumn(format="%,.0f"),
                         "Gross Margin (%)": st.column_config.NumberColumn(format="%.1f%%"),
                         "Net Margin (%)": st.column_config.NumberColumn(format="%.1f%%"),
                     }
@@ -1026,68 +1109,55 @@ with financial_tab:
                         }
                     )
 
-                    if financial_data["notes"]:
-                        st.caption(" ".join(financial_data["notes"]))
+                    shipment_notes = financial_data["shipment_notes"].get(
+                        shipment_year, []
+                    )
+                    if shipment_notes:
+                        st.caption(" ".join(shipment_notes))
 
             with grants_view:
-                exchange_rate = financial_data["exchange_rates"].get(
-                    financial_data["grant_year"]
-                )
-                conversion = (
-                    1 / exchange_rate
-                    if currency == "USD" and isinstance(exchange_rate, (int, float))
-                    and exchange_rate != 0
-                    else 1
-                )
-
                 grant_rows = []
                 for grant in financial_data["grants"]:
                     revenue = grant.get("Grant Revenue")
                     expenses = grant.get("Grant Expenses")
-                    converted_revenue = (
-                        revenue * conversion if isinstance(revenue, (int, float)) else None
-                    )
-                    converted_expenses = (
-                        expenses * conversion if isinstance(expenses, (int, float)) else None
-                    )
                     grant_rows.append({
                         "Grantee": grant["Grantee"],
                         "Purpose": grant["Purpose"],
-                        "Grant Revenue": converted_revenue,
-                        "Grant Expenses": converted_expenses,
-                        "Funding Gap": (
-                            converted_expenses - converted_revenue
-                            if converted_revenue is not None
-                            and converted_expenses is not None
+                        "Grant Revenue (EUR)": revenue,
+                        "Grant Expenses (EUR)": expenses,
+                        "SPCL Co-Funding Contribution (EUR)": (
+                            expenses - revenue
+                            if isinstance(revenue, (int, float))
+                            and isinstance(expenses, (int, float))
                             else None
                         ),
                     })
 
                 grants_df = pd.DataFrame(grant_rows)
                 reported_grants = grants_df.dropna(
-                    subset=["Grant Revenue", "Grant Expenses"],
+                    subset=["Grant Revenue (EUR)", "Grant Expenses (EUR)"],
                     how="all"
                 )
 
-                total_grant_revenue = reported_grants["Grant Revenue"].sum()
-                total_grant_expenses = reported_grants["Grant Expenses"].sum()
-                total_gap = total_grant_expenses - total_grant_revenue
+                total_grant_revenue = reported_grants["Grant Revenue (EUR)"].sum()
+                total_grant_expenses = reported_grants["Grant Expenses (EUR)"].sum()
+                total_co_funding = total_grant_expenses - total_grant_revenue
 
                 grant1, grant2, grant3 = st.columns(3)
                 with grant1:
                     render_financial_total(
                         "Total Grant Revenue",
-                        format_financial_value(total_grant_revenue, currency)
+                        format_financial_value(total_grant_revenue, "EUR")
                     )
                 with grant2:
                     render_financial_total(
                         "Total Grant Expenses",
-                        format_financial_value(total_grant_expenses, currency)
+                        format_financial_value(total_grant_expenses, "EUR")
                     )
                 with grant3:
                     render_financial_total(
-                        "Funding Gap",
-                        format_financial_value(total_gap, currency)
+                        "SPCL Co-Funding Contribution",
+                        format_financial_value(total_co_funding, "EUR")
                     )
 
                 if not reported_grants.empty:
@@ -1095,10 +1165,10 @@ with financial_tab:
                     grant_chart_df["Grant"] = (
                         grant_chart_df["Grantee"] + " — " + grant_chart_df["Purpose"]
                     )
-                    st.subheader(f"Grant Revenue and Expenses ({currency})")
+                    st.subheader("Grant Revenue and Expenses (EUR)")
                     st.bar_chart(
                         grant_chart_df.set_index("Grant")[
-                            ["Grant Revenue", "Grant Expenses"]
+                            ["Grant Revenue (EUR)", "Grant Expenses (EUR)"]
                         ],
                         use_container_width=True
                     )
@@ -1109,15 +1179,17 @@ with financial_tab:
                     use_container_width=True,
                     hide_index=True,
                     column_config={
-                        "Grant Revenue": st.column_config.NumberColumn(format="%.0f"),
-                        "Grant Expenses": st.column_config.NumberColumn(format="%.0f"),
-                        "Funding Gap": st.column_config.NumberColumn(format="%.0f"),
+                        "Grant Revenue (EUR)": st.column_config.NumberColumn(format="%,.0f"),
+                        "Grant Expenses (EUR)": st.column_config.NumberColumn(format="%,.0f"),
+                        "SPCL Co-Funding Contribution (EUR)": st.column_config.NumberColumn(
+                            format="%,.0f"
+                        ),
                     }
                 )
 
                 st.caption(
                     f"Grant data is reported under {financial_data['grant_year']}. "
-                    "USD values use that year's workbook exchange rate."
+                    "Grant amounts are shown in EUR, as entered in the worksheet."
                 )
 
             render_financial_lock_control()
