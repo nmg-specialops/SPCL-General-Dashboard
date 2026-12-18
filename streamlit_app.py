@@ -1032,88 +1032,286 @@ with financial_tab:
                 )
 
             with shipments_view:
-                shipment_year = st.selectbox(
+                shipment_selection = st.selectbox(
                     "Shipment Year",
-                    sorted(financial_data["shipments"].keys(), reverse=True),
+                    ["All Years"]
+                    + sorted(financial_data["shipments"].keys(), reverse=True),
                     key="financial_shipment_year"
                 )
 
-                shipment_df = pd.DataFrame(
-                    financial_data["shipments"].get(shipment_year, [])
-                )
+                def shipment_summary(frame):
+                    total_kg = frame["Total KG"].dropna().sum()
+                    containers = frame["Containers Shipped"].dropna().sum()
 
-                if shipment_df.empty:
-                    st.info("No shipment data is available for this year.")
-                else:
-                    total_kg = shipment_df["Total KG"].dropna().sum()
-                    containers = shipment_df["Containers Shipped"].dropna().sum()
-                    weighted_price = (
-                        (shipment_df["Cost per KG"] * shipment_df["Total KG"]).sum()
-                        / total_kg
-                        if total_kg else None
-                    )
-                    weighted_ftp = (
-                        (shipment_df["Fair Trade Premium"] * shipment_df["Total KG"]).sum()
-                        / total_kg
-                        if total_kg else None
-                    )
+                    def weighted_average(value_column):
+                        weighted_rows = frame[
+                            [value_column, "Total KG"]
+                        ].dropna()
+                        weighted_kg = weighted_rows["Total KG"].sum()
+                        if not weighted_kg:
+                            return None
+                        return (
+                            weighted_rows[value_column]
+                            * weighted_rows["Total KG"]
+                        ).sum() / weighted_kg
 
-                    ship1, ship2, ship3, ship4 = st.columns(4)
-                    with ship1:
-                        render_financial_total(
-                            "Total KG", format_financial_value(total_kg)
+                    weighted_price = weighted_average("Cost per KG")
+                    weighted_ftp = weighted_average("Fair Trade Premium")
+                    return total_kg, containers, weighted_price, weighted_ftp
+
+                if shipment_selection == "All Years":
+                    annual_shipment_rows = []
+                    all_shipment_frames = []
+
+                    for year in sorted(financial_data["shipments"].keys()):
+                        year_df = pd.DataFrame(
+                            financial_data["shipments"].get(year, [])
                         )
-                    with ship2:
-                        render_financial_total(
-                            "Containers Shipped", format_financial_value(containers)
+                        if year_df.empty:
+                            continue
+
+                        year_df["Year"] = str(year)
+                        all_shipment_frames.append(year_df)
+
+                        year_kg, year_containers, year_price, year_ftp = (
+                            shipment_summary(year_df)
                         )
-                    with ship3:
-                        render_financial_total(
+                        annual_shipment_rows.append({
+                            "Year": str(year),
+                            "Total KG": year_kg,
+                            "Containers Shipped": year_containers,
+                            "Weighted Avg. Price per KG": year_price,
+                            "Weighted Avg. FTP per KG": year_ftp,
+                        })
+
+                    if not annual_shipment_rows:
+                        st.info("No shipment data is available.")
+                    else:
+                        annual_shipments_df = pd.DataFrame(annual_shipment_rows)
+                        all_shipments_df = pd.concat(
+                            all_shipment_frames,
+                            ignore_index=True,
+                        )
+                        total_kg, containers, weighted_price, weighted_ftp = (
+                            shipment_summary(all_shipments_df)
+                        )
+
+                        ship1, ship2, ship3, ship4 = st.columns(4)
+                        with ship1:
+                            render_financial_total(
+                                "Total KG — All Years",
+                                format_financial_value(total_kg)
+                            )
+                        with ship2:
+                            render_financial_total(
+                                "Containers — All Years",
+                                format_financial_value(containers)
+                            )
+                        with ship3:
+                            render_financial_total(
+                                "Weighted Avg. Price per KG",
+                                format_financial_value(weighted_price, decimals=2)
+                            )
+                        with ship4:
+                            render_financial_total(
+                                "Weighted Avg. FTP per KG",
+                                format_financial_value(weighted_ftp, decimals=2)
+                            )
+
+                        trend_left, trend_right = st.columns(2)
+                        with trend_left:
+                            st.subheader("Total KG Trend")
+                            st.line_chart(
+                                annual_shipments_df.set_index("Year")[["Total KG"]],
+                                use_container_width=True,
+                            )
+                        with trend_right:
+                            st.subheader("Containers Shipped Trend")
+                            st.line_chart(
+                                annual_shipments_df.set_index("Year")[
+                                    ["Containers Shipped"]
+                                ],
+                                use_container_width=True,
+                            )
+
+                        st.subheader("Price and Fair Trade Premium Trend")
+                        pricing_order = [
                             "Weighted Avg. Price per KG",
-                            format_financial_value(weighted_price, decimals=2)
-                        )
-                    with ship4:
-                        render_financial_total(
                             "Weighted Avg. FTP per KG",
-                            format_financial_value(weighted_ftp, decimals=2)
+                        ]
+                        pricing_chart_df = annual_shipments_df[
+                            ["Year"] + pricing_order
+                        ].melt(
+                            id_vars="Year",
+                            var_name="Measure",
+                            value_name="Amount per KG",
+                        )
+                        pricing_chart = (
+                            alt.Chart(pricing_chart_df)
+                            .mark_line(point=True)
+                            .encode(
+                                x=alt.X("Year:O", title="Year"),
+                                y=alt.Y("Amount per KG:Q", title="Amount per KG"),
+                                color=alt.Color(
+                                    "Measure:N",
+                                    title=None,
+                                    sort=pricing_order,
+                                    scale=alt.Scale(
+                                        domain=pricing_order,
+                                        range=["#4C78A8", "#F2CF5B"],
+                                    ),
+                                ),
+                                tooltip=[
+                                    alt.Tooltip("Year:O", title="Year"),
+                                    alt.Tooltip("Measure:N", title="Measure"),
+                                    alt.Tooltip(
+                                        "Amount per KG:Q",
+                                        title="Amount per KG",
+                                        format=",.2f",
+                                    ),
+                                ],
+                            )
+                            .properties(height=350)
+                        )
+                        st.altair_chart(
+                            pricing_chart,
+                            use_container_width=True,
                         )
 
-                    shipment_chart_df = shipment_df.set_index("Customer")
-                    shipment_left, shipment_right = st.columns(2)
-
-                    with shipment_left:
-                        st.subheader("Total KG by Customer")
-                        st.bar_chart(
-                            shipment_chart_df[["Total KG"]],
-                            use_container_width=True
+                        customer_trend_df = (
+                            all_shipments_df.groupby(
+                                ["Year", "Customer"],
+                                as_index=False,
+                            )["Total KG"]
+                            .sum()
+                        )
+                        st.subheader("Total KG by Customer and Year")
+                        customer_chart = (
+                            alt.Chart(customer_trend_df)
+                            .mark_bar()
+                            .encode(
+                                x=alt.X("Year:O", title="Year"),
+                                y=alt.Y("Total KG:Q", title="Total KG"),
+                                color=alt.Color("Customer:N", title="Customer"),
+                                xOffset=alt.XOffset("Customer:N"),
+                                tooltip=[
+                                    alt.Tooltip("Year:O", title="Year"),
+                                    alt.Tooltip("Customer:N", title="Customer"),
+                                    alt.Tooltip(
+                                        "Total KG:Q",
+                                        title="Total KG",
+                                        format=",.0f",
+                                    ),
+                                ],
+                            )
+                            .properties(height=400)
+                        )
+                        st.altair_chart(
+                            customer_chart,
+                            use_container_width=True,
                         )
 
-                    with shipment_right:
-                        st.subheader("Containers Shipped by Customer")
-                        st.bar_chart(
-                            shipment_chart_df[["Containers Shipped"]],
-                            use_container_width=True
+                        st.subheader("Annual Shipment Summary")
+                        st.dataframe(
+                            annual_shipments_df,
+                            use_container_width=True,
+                            hide_index=True,
+                            column_config={
+                                "Total KG": st.column_config.NumberColumn(
+                                    format="%,.0f"
+                                ),
+                                "Containers Shipped": st.column_config.NumberColumn(
+                                    format="%,.0f"
+                                ),
+                                "Weighted Avg. Price per KG": (
+                                    st.column_config.NumberColumn(format="%.2f")
+                                ),
+                                "Weighted Avg. FTP per KG": (
+                                    st.column_config.NumberColumn(format="%.2f")
+                                ),
+                            },
                         )
 
-                    st.subheader("Shipment Detail")
-                    st.dataframe(
-                        shipment_df,
-                        use_container_width=True,
-                        hide_index=True,
-                        column_config={
-                            "Cost per KG": st.column_config.NumberColumn(format="%.2f"),
-                            "Fair Trade Premium": st.column_config.NumberColumn(format="%.2f"),
-                            "Containers Shipped": st.column_config.NumberColumn(format="%.0f"),
-                            "Containers on Order": st.column_config.NumberColumn(format="%.0f"),
-                            "Total KG": st.column_config.NumberColumn(format="%.0f"),
-                        }
+                else:
+                    shipment_year = shipment_selection
+                    shipment_df = pd.DataFrame(
+                        financial_data["shipments"].get(shipment_year, [])
                     )
 
-                    shipment_notes = financial_data["shipment_notes"].get(
-                        shipment_year, []
-                    )
-                    if shipment_notes:
-                        st.caption(" ".join(shipment_notes))
+                    if shipment_df.empty:
+                        st.info("No shipment data is available for this year.")
+                    else:
+                        total_kg, containers, weighted_price, weighted_ftp = (
+                            shipment_summary(shipment_df)
+                        )
+
+                        ship1, ship2, ship3, ship4 = st.columns(4)
+                        with ship1:
+                            render_financial_total(
+                                "Total KG", format_financial_value(total_kg)
+                            )
+                        with ship2:
+                            render_financial_total(
+                                "Containers Shipped",
+                                format_financial_value(containers)
+                            )
+                        with ship3:
+                            render_financial_total(
+                                "Weighted Avg. Price per KG",
+                                format_financial_value(weighted_price, decimals=2)
+                            )
+                        with ship4:
+                            render_financial_total(
+                                "Weighted Avg. FTP per KG",
+                                format_financial_value(weighted_ftp, decimals=2)
+                            )
+
+                        shipment_chart_df = shipment_df.set_index("Customer")
+                        shipment_left, shipment_right = st.columns(2)
+
+                        with shipment_left:
+                            st.subheader("Total KG by Customer")
+                            st.bar_chart(
+                                shipment_chart_df[["Total KG"]],
+                                use_container_width=True
+                            )
+
+                        with shipment_right:
+                            st.subheader("Containers Shipped by Customer")
+                            st.bar_chart(
+                                shipment_chart_df[["Containers Shipped"]],
+                                use_container_width=True
+                            )
+
+                        st.subheader("Shipment Detail")
+                        st.dataframe(
+                            shipment_df,
+                            use_container_width=True,
+                            hide_index=True,
+                            column_config={
+                                "Cost per KG": st.column_config.NumberColumn(
+                                    format="%.2f"
+                                ),
+                                "Fair Trade Premium": st.column_config.NumberColumn(
+                                    format="%.2f"
+                                ),
+                                "Containers Shipped": st.column_config.NumberColumn(
+                                    format="%.0f"
+                                ),
+                                "Containers on Order": st.column_config.NumberColumn(
+                                    format="%.0f"
+                                ),
+                                "Total KG": st.column_config.NumberColumn(
+                                    format="%,.0f"
+                                ),
+                            }
+                        )
+
+                        shipment_notes = financial_data["shipment_notes"].get(
+                            shipment_year, []
+                        )
+                        if shipment_notes:
+                            st.caption(" ".join(shipment_notes))
 
             with grants_view:
                 grant_rows = []
