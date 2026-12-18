@@ -131,6 +131,52 @@ def render_financial_total(label, value, delta=None):
     )
 
 
+def render_grant_summary_box(grant):
+    """Render one grant, its purpose, and both funding contributions."""
+    grant_name = html.escape(str(grant.get("Grant") or "Grant"))
+    funder = html.escape(str(grant.get("Funder") or "Not specified"))
+    purpose = html.escape(str(grant.get("Purpose") or "Purpose not specified"))
+    grant_currency = html.escape(str(grant.get("Currency") or "EUR"))
+    year = grant.get("Year")
+    year_text = f" · {html.escape(str(year))}" if year not in [None, ""] else ""
+
+    funder_amount = format_financial_value(
+        grant.get("Funder Contribution"), grant_currency
+    )
+    serendipalm_amount = format_financial_value(
+        grant.get("Serendipalm Contribution"), grant_currency
+    )
+    total_amount = format_financial_value(
+        grant.get("Total Project Value"), grant_currency
+    )
+
+    st.markdown(
+        f"""
+        <div class="grant-summary-card">
+            <div class="grant-summary-title">{grant_name}</div>
+            <div class="grant-summary-funder">Funder: {funder}{year_text}</div>
+            <div class="grant-purpose-label">Purpose</div>
+            <div class="grant-purpose-text">{purpose}</div>
+            <div class="grant-amount-grid">
+                <div>
+                    <span>Funder contribution</span>
+                    <strong>{html.escape(funder_amount)}</strong>
+                </div>
+                <div>
+                    <span>Serendipalm match</span>
+                    <strong>{html.escape(serendipalm_amount)}</strong>
+                </div>
+                <div>
+                    <span>Combined project value</span>
+                    <strong>{html.escape(total_amount)}</strong>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def percentage_change(current, previous):
     if not isinstance(current, (int, float)):
         return None
@@ -746,12 +792,81 @@ with financial_tab:
             font-size: 0.78rem;
             line-height: 1.15;
         }
+        .grant-summary-card {
+            min-height: 260px;
+            margin-bottom: 1rem;
+            padding: 1rem 1.1rem;
+            border: 1px solid rgba(49, 51, 63, 0.16);
+            border-left: 5px solid #4C78A8;
+            border-radius: 0.65rem;
+            background: rgba(76, 120, 168, 0.05);
+        }
+        .grant-summary-title {
+            color: rgb(49, 51, 63);
+            font-size: 1.08rem;
+            font-weight: 700;
+            line-height: 1.25;
+        }
+        .grant-summary-funder {
+            margin-top: 0.2rem;
+            color: rgba(49, 51, 63, 0.72);
+            font-size: 0.82rem;
+        }
+        .grant-purpose-label {
+            margin-top: 0.85rem;
+            color: #4C78A8;
+            font-size: 0.76rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+        }
+        .grant-purpose-text {
+            min-height: 4.2em;
+            margin-top: 0.2rem;
+            color: rgb(49, 51, 63);
+            font-size: 0.9rem;
+            line-height: 1.4;
+        }
+        .grant-amount-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.55rem;
+            margin-top: 0.9rem;
+        }
+        .grant-amount-grid div {
+            padding-top: 0.55rem;
+            border-top: 1px solid rgba(49, 51, 63, 0.12);
+        }
+        .grant-amount-grid span,
+        .grant-amount-grid strong {
+            display: block;
+        }
+        .grant-amount-grid span {
+            min-height: 2.4em;
+            color: rgba(49, 51, 63, 0.7);
+            font-size: 0.7rem;
+            line-height: 1.2;
+        }
+        .grant-amount-grid strong {
+            margin-top: 0.25rem;
+            color: rgb(49, 51, 63);
+            font-size: 0.86rem;
+            line-height: 1.2;
+            overflow-wrap: anywhere;
+        }
         @media (max-width: 900px) {
             .financial-total-card {
                 min-height: 100px;
             }
             .financial-total-value {
                 font-size: 1rem;
+            }
+            .grant-amount-grid {
+                grid-template-columns: 1fr;
+            }
+            .grant-purpose-text,
+            .grant-amount-grid span {
+                min-height: 0;
             }
         }
         </style>
@@ -762,7 +877,10 @@ with financial_tab:
     if unlock_financial_tab():
         try:
             financial_wb = load_financial_workbook_from_dropbox()
-            financial_data = financial_dashboard_data(financial_wb.active)
+            financial_data = financial_dashboard_data(
+                get_sheet(financial_wb, "Financials & Shipments"),
+                get_sheet(financial_wb, "Grants"),
+            )
         except Exception as e:
             st.error(f"Financial workbook could not be loaded: {e}")
         else:
@@ -1314,81 +1432,186 @@ with financial_tab:
                             st.caption(" ".join(shipment_notes))
 
             with grants_view:
-                grant_rows = []
-                for grant in financial_data["grants"]:
-                    revenue = grant.get("Grant Revenue")
-                    expenses = grant.get("Grant Expenses")
-                    grant_rows.append({
-                        "Grantee": grant["Grantee"],
-                        "Purpose": grant["Purpose"],
-                        "Grant Revenue (EUR)": revenue,
-                        "Grant Expenses (EUR)": expenses,
-                        "SPCL Co-Funding Contribution (EUR)": (
-                            expenses - revenue
-                            if isinstance(revenue, (int, float))
-                            and isinstance(expenses, (int, float))
-                            else None
-                        ),
+                all_grants = financial_data["grants"]
+
+                if not all_grants:
+                    st.info(
+                        "No grant records were found in the Grants worksheet. "
+                        "Check that the sheet includes headers for Purpose, funder "
+                        "contribution, and Serendipalm contribution."
+                    )
+                else:
+                    grant_names = list(dict.fromkeys(
+                        grant["Grant"] for grant in all_grants
+                    ))
+                    grant_selection = st.selectbox(
+                        "Grant View",
+                        ["All Grants"] + grant_names,
+                        key="financial_grant_view",
+                    )
+
+                    selected_grants = (
+                        all_grants
+                        if grant_selection == "All Grants"
+                        else [
+                            grant for grant in all_grants
+                            if grant["Grant"] == grant_selection
+                        ]
+                    )
+
+                    available_grant_currencies = sorted({
+                        grant.get("Currency") or "EUR"
+                        for grant in selected_grants
                     })
+                    if len(available_grant_currencies) > 1:
+                        grant_currency = st.selectbox(
+                            "Grant Currency",
+                            available_grant_currencies,
+                            key="financial_grant_currency",
+                        )
+                        selected_grants = [
+                            grant for grant in selected_grants
+                            if (grant.get("Currency") or "EUR") == grant_currency
+                        ]
+                    else:
+                        grant_currency = available_grant_currencies[0]
 
-                grants_df = pd.DataFrame(grant_rows)
-                reported_grants = grants_df.dropna(
-                    subset=["Grant Revenue (EUR)", "Grant Expenses (EUR)"],
-                    how="all"
-                )
+                    grant_rows = []
+                    for grant in selected_grants:
+                        grant_rows.append({
+                            "Grant": grant["Grant"],
+                            "Funder": grant["Funder"],
+                            "Purpose": grant["Purpose"],
+                            "Year": grant.get("Year"),
+                            "Funder Contribution": grant.get(
+                                "Funder Contribution"
+                            ),
+                            "Serendipalm Matching Contribution": grant.get(
+                                "Serendipalm Contribution"
+                            ),
+                            "Total Project Value": grant.get(
+                                "Total Project Value"
+                            ),
+                            "Currency": grant.get("Currency") or "EUR",
+                        })
 
-                total_grant_revenue = reported_grants["Grant Revenue (EUR)"].sum()
-                total_grant_expenses = reported_grants["Grant Expenses (EUR)"].sum()
-                total_co_funding = total_grant_expenses - total_grant_revenue
+                    grants_df = pd.DataFrame(grant_rows)
+                    total_funder = grants_df["Funder Contribution"].sum()
+                    total_serendipalm = grants_df[
+                        "Serendipalm Matching Contribution"
+                    ].sum()
+                    total_project_value = grants_df["Total Project Value"].sum()
 
-                grant1, grant2, grant3 = st.columns(3)
-                with grant1:
-                    render_financial_total(
-                        "Total Grant Revenue",
-                        format_financial_value(total_grant_revenue, "EUR")
+                    grant1, grant2, grant3 = st.columns(3)
+                    with grant1:
+                        render_financial_total(
+                            "Total Funder Contribution",
+                            format_financial_value(total_funder, grant_currency)
+                        )
+                    with grant2:
+                        render_financial_total(
+                            "Total Serendipalm Match",
+                            format_financial_value(
+                                total_serendipalm, grant_currency
+                            )
+                        )
+                    with grant3:
+                        render_financial_total(
+                            "Total Project Value",
+                            format_financial_value(
+                                total_project_value, grant_currency
+                            )
+                        )
+
+                    contribution_order = [
+                        "Funder Contribution",
+                        "Serendipalm Matching Contribution",
+                    ]
+                    contribution_chart_df = (
+                        grants_df.groupby("Grant", as_index=False)[
+                            contribution_order
+                        ]
+                        .sum()
+                        .melt(
+                            id_vars="Grant",
+                            var_name="Contribution",
+                            value_name="Amount",
+                        )
                     )
-                with grant2:
-                    render_financial_total(
-                        "Total Grant Expenses",
-                        format_financial_value(total_grant_expenses, "EUR")
+                    st.subheader(
+                        f"Funder and Serendipalm Contributions ({grant_currency})"
                     )
-                with grant3:
-                    render_financial_total(
-                        "SPCL Co-Funding Contribution",
-                        format_financial_value(total_co_funding, "EUR")
+                    contribution_chart = (
+                        alt.Chart(contribution_chart_df)
+                        .mark_bar()
+                        .encode(
+                            x=alt.X(
+                                "Grant:N",
+                                title="Grant",
+                                sort=grant_names,
+                                axis=alt.Axis(labelAngle=-25),
+                            ),
+                            y=alt.Y("Amount:Q", title=grant_currency),
+                            color=alt.Color(
+                                "Contribution:N",
+                                title=None,
+                                sort=contribution_order,
+                                scale=alt.Scale(
+                                    domain=contribution_order,
+                                    range=["#4C78A8", "#54A24B"],
+                                ),
+                            ),
+                            xOffset=alt.XOffset(
+                                "Contribution:N",
+                                sort=contribution_order,
+                            ),
+                            tooltip=[
+                                alt.Tooltip("Grant:N", title="Grant"),
+                                alt.Tooltip(
+                                    "Contribution:N", title="Contribution"
+                                ),
+                                alt.Tooltip(
+                                    "Amount:Q",
+                                    title=grant_currency,
+                                    format=",.0f",
+                                ),
+                            ],
+                        )
+                        .properties(height=400)
+                    )
+                    st.altair_chart(
+                        contribution_chart,
+                        use_container_width=True,
                     )
 
-                if not reported_grants.empty:
-                    grant_chart_df = reported_grants.copy()
-                    grant_chart_df["Grant"] = (
-                        grant_chart_df["Grantee"] + " — " + grant_chart_df["Purpose"]
-                    )
-                    st.subheader("Grant Revenue and Expenses (EUR)")
-                    st.bar_chart(
-                        grant_chart_df.set_index("Grant")[
-                            ["Grant Revenue (EUR)", "Grant Expenses (EUR)"]
-                        ],
-                        use_container_width=True
+                    st.subheader("Grant Summaries")
+                    summary_columns = st.columns(2)
+                    for index, grant in enumerate(selected_grants):
+                        with summary_columns[index % 2]:
+                            render_grant_summary_box(grant)
+
+                    st.subheader("Grant Detail")
+                    st.dataframe(
+                        grants_df,
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Funder Contribution": st.column_config.NumberColumn(
+                                format="%,.0f"
+                            ),
+                            "Serendipalm Matching Contribution": (
+                                st.column_config.NumberColumn(format="%,.0f")
+                            ),
+                            "Total Project Value": st.column_config.NumberColumn(
+                                format="%,.0f"
+                            ),
+                        }
                     )
 
-                st.subheader("Grant Detail")
-                st.dataframe(
-                    grants_df,
-                    use_container_width=True,
-                    hide_index=True,
-                    column_config={
-                        "Grant Revenue (EUR)": st.column_config.NumberColumn(format="%,.0f"),
-                        "Grant Expenses (EUR)": st.column_config.NumberColumn(format="%,.0f"),
-                        "SPCL Co-Funding Contribution (EUR)": st.column_config.NumberColumn(
-                            format="%,.0f"
-                        ),
-                    }
-                )
-
-                st.caption(
-                    f"Grant data is reported under {financial_data['grant_year']}. "
-                    "Grant amounts are shown in EUR, as entered in the worksheet."
-                )
+                    st.caption(
+                        "Grant data is pulled from the Grants worksheet. "
+                        "Amounts are shown in the source currency entered there."
+                    )
 
             render_financial_lock_control()
 

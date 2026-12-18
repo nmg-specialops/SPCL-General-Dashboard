@@ -281,8 +281,166 @@ def social_program_sheet_data(sheet):
 # FINANCIAL — separate SPCL_FinancialData.xlsx workbook
 # ==================================================================
 
-def financial_dashboard_data(sheet):
-    """Parse annual financials, customer shipments, and grants."""
+def _grant_field_name(value):
+    """Map flexible Grants-sheet labels to dashboard field names."""
+    label = " ".join(clean(value).lower().replace("&", " and ").split())
+    compact = "".join(character for character in label if character.isalnum())
+
+    if not compact:
+        return None
+    if "purpose" in compact or "description" in compact or "objective" in compact:
+        return "Purpose"
+    if "currency" in compact:
+        return "Currency"
+    if compact in ["year", "grantyear", "fundingyear"]:
+        return "Year"
+    if "total" in compact and any(
+        word in compact for word in ["grant", "project", "funding", "value"]
+    ):
+        return "Total Project Value"
+
+    contribution_words = [
+        "contribution", "amount", "funding", "match", "cofund", "share"
+    ]
+    is_contribution = any(word in compact for word in contribution_words)
+
+    if ("serendipalm" in compact or "spcl" in compact) and is_contribution:
+        return "Serendipalm Contribution"
+    if "matchedbyserendipalm" in compact or "serendipalmmatch" in compact:
+        return "Serendipalm Contribution"
+    if (
+        any(word in compact for word in ["funder", "donor", "grant"])
+        and (is_contribution or "revenue" in compact)
+    ):
+        return "Funder Contribution"
+    if any(word in compact for word in ["funder", "donor", "grantor"]):
+        return "Funder"
+    if compact in ["fundingpartner", "fundedby", "grantee"]:
+        return "Funder"
+    if compact in [
+        "grant", "grantname", "nameofgrant", "project", "projectname",
+        "initiative", "programme", "program", "name"
+    ]:
+        return "Grant"
+    return None
+
+
+def _grant_number(value):
+    """Return a numeric grant value or None for a blank/non-numeric cell."""
+    if value is None or clean(value) in ["", "-", "–", "—"]:
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    try:
+        return float(clean(value).replace(",", "").replace("€", ""))
+    except ValueError:
+        return None
+
+
+def _build_grant_record(values):
+    """Normalize one grant record for the dashboard."""
+    funder = clean(values.get("Funder"))
+    grant_name = clean(values.get("Grant")) or funder
+    purpose = clean(values.get("Purpose"))
+    funder_contribution = _grant_number(values.get("Funder Contribution"))
+    serendipalm_contribution = _grant_number(
+        values.get("Serendipalm Contribution")
+    )
+    entered_total = _grant_number(values.get("Total Project Value"))
+
+    calculated_total = None
+    if funder_contribution is not None or serendipalm_contribution is not None:
+        calculated_total = (funder_contribution or 0) + (
+            serendipalm_contribution or 0
+        )
+
+    if not any([
+        grant_name,
+        purpose,
+        funder_contribution is not None,
+        serendipalm_contribution is not None,
+    ]):
+        return None
+
+    year_value = values.get("Year")
+    if isinstance(year_value, float) and year_value.is_integer():
+        year_value = int(year_value)
+
+    return {
+        "Grant": grant_name or "Grant not specified",
+        "Funder": funder or grant_name or "Funder not specified",
+        "Purpose": purpose or "Purpose not specified",
+        "Funder Contribution": funder_contribution,
+        "Serendipalm Contribution": serendipalm_contribution,
+        "Total Project Value": (
+            entered_total if entered_total is not None else calculated_total
+        ),
+        "Currency": clean(values.get("Currency")).upper() or "EUR",
+        "Year": year_value if year_value not in [None, ""] else None,
+    }
+
+
+def grants_sheet_data(sheet):
+    """Parse the Grants sheet, supporting row-based or transposed layouts."""
+    if sheet is None:
+        return []
+
+    # Standard layout: one grant per row and field names across a header row.
+    best_header = None
+    for row in range(1, min(sheet.max_row, 25) + 1):
+        fields = {}
+        for column in range(1, sheet.max_column + 1):
+            field = _grant_field_name(sheet.cell(row=row, column=column).value)
+            if field and field not in fields:
+                fields[field] = column
+        score = len(fields)
+        if best_header is None or score > best_header[0]:
+            best_header = (score, row, fields)
+
+    if best_header and best_header[0] >= 3:
+        _, header_row, field_columns = best_header
+        grants = []
+        for row in range(header_row + 1, sheet.max_row + 1):
+            values = {
+                field: sheet.cell(row=row, column=column).value
+                for field, column in field_columns.items()
+            }
+            record = _build_grant_record(values)
+            if record:
+                grants.append(record)
+        if grants:
+            return grants
+
+    # Transposed layout: field names down one column and one grant per column.
+    best_label_column = None
+    for column in range(1, min(sheet.max_column, 10) + 1):
+        fields = {}
+        for row in range(1, sheet.max_row + 1):
+            field = _grant_field_name(sheet.cell(row=row, column=column).value)
+            if field and field not in fields:
+                fields[field] = row
+        score = len(fields)
+        if best_label_column is None or score > best_label_column[0]:
+            best_label_column = (score, column, fields)
+
+    if not best_label_column or best_label_column[0] < 3:
+        return []
+
+    _, label_column, field_rows = best_label_column
+    grants = []
+    for column in range(label_column + 1, sheet.max_column + 1):
+        values = {
+            field: sheet.cell(row=row, column=column).value
+            for field, row in field_rows.items()
+        }
+        record = _build_grant_record(values)
+        if record:
+            grants.append(record)
+    return grants
+
+
+def financial_dashboard_data(sheet, grants_sheet=None):
+    """Parse Financials & Shipments plus the separate Grants sheet."""
     financials = {}
     exchange_rates = {}
     year_blocks = []
@@ -335,24 +493,12 @@ def financial_dashboard_data(sheet):
                 ).title(),
             })
 
-    grant_year = max(financials.keys()) if financials else None
-    grants = []
-
-    for column in range(2, 5):
-        grantee = clean(sheet.cell(row=25, column=column).value)
-        purpose = clean(sheet.cell(row=26, column=column).value)
-        revenue = sheet.cell(row=27, column=column).value
-        expenses = sheet.cell(row=28, column=column).value
-
-        if not any([grantee, purpose, revenue is not None, expenses is not None]):
-            continue
-
-        grants.append({
-            "Grantee": grantee or "Not specified",
-            "Purpose": purpose or "Not specified",
-            "Grant Revenue": revenue,
-            "Grant Expenses": expenses,
-        })
+    grants = grants_sheet_data(grants_sheet)
+    grant_years = [
+        grant["Year"] for grant in grants
+        if isinstance(grant.get("Year"), (int, float))
+    ]
+    grant_year = max(grant_years) if grant_years else None
 
     shipment_notes = {}
     for year, start_column in year_blocks:
