@@ -385,6 +385,56 @@ def grants_sheet_data(sheet):
     if sheet is None:
         return []
 
+    # Current workbook layout:
+    # A = Year, B = Funder, C = grant value from funder,
+    # D = matching funds by Serendipalm, E = Purpose.
+    positional_grants = []
+    for row in range(1, sheet.max_row + 1):
+        year_value = sheet.cell(row=row, column=1).value
+        funder = clean(sheet.cell(row=row, column=2).value)
+        funder_contribution = _grant_number(
+            sheet.cell(row=row, column=3).value
+        )
+        serendipalm_contribution = _grant_number(
+            sheet.cell(row=row, column=4).value
+        )
+        purpose = clean(sheet.cell(row=row, column=5).value)
+
+        if clean(year_value).lower() == "year" or funder.lower() in [
+            "funder", "donor", "funding partner"
+        ]:
+            continue
+        if not any([
+            funder,
+            funder_contribution is not None,
+            serendipalm_contribution is not None,
+        ]):
+            continue
+
+        if isinstance(year_value, float) and year_value.is_integer():
+            year_value = int(year_value)
+        elif isinstance(year_value, str) and year_value.strip().isdigit():
+            year_value = int(year_value.strip())
+
+        positional_grants.append({
+            "Grant": funder or "Funder not specified",
+            "Funder": funder or "Funder not specified",
+            "Purpose": purpose or "Purpose not specified",
+            "Funder Contribution": funder_contribution,
+            "Serendipalm Contribution": serendipalm_contribution,
+            "Total Project Value": (
+                (funder_contribution or 0) + (serendipalm_contribution or 0)
+                if funder_contribution is not None
+                or serendipalm_contribution is not None
+                else None
+            ),
+            "Currency": "EUR",
+            "Year": year_value if year_value not in [None, ""] else None,
+        })
+
+    if positional_grants:
+        return positional_grants
+
     # Standard layout: one grant per row and field names across a header row.
     best_header = None
     for row in range(1, min(sheet.max_row, 25) + 1):

@@ -163,7 +163,7 @@ def render_grant_summary_box(grant):
                     <strong>{html.escape(funder_amount)}</strong>
                 </div>
                 <div>
-                    <span>Serendipalm match</span>
+                    <span>Matching Funds by Serendipalm</span>
                     <strong>{html.escape(serendipalm_amount)}</strong>
                 </div>
                 <div>
@@ -1483,10 +1483,10 @@ with financial_tab:
                             "Funder": grant["Funder"],
                             "Purpose": grant["Purpose"],
                             "Year": grant.get("Year"),
-                            "Funder Contribution": grant.get(
+                            "Grant Funding from Funder": grant.get(
                                 "Funder Contribution"
                             ),
-                            "Serendipalm Matching Contribution": grant.get(
+                            "Matching Funds by Serendipalm": grant.get(
                                 "Serendipalm Contribution"
                             ),
                             "Total Project Value": grant.get(
@@ -1496,21 +1496,21 @@ with financial_tab:
                         })
 
                     grants_df = pd.DataFrame(grant_rows)
-                    total_funder = grants_df["Funder Contribution"].sum()
+                    total_funder = grants_df["Grant Funding from Funder"].sum()
                     total_serendipalm = grants_df[
-                        "Serendipalm Matching Contribution"
+                        "Matching Funds by Serendipalm"
                     ].sum()
                     total_project_value = grants_df["Total Project Value"].sum()
 
                     grant1, grant2, grant3 = st.columns(3)
                     with grant1:
                         render_financial_total(
-                            "Total Funder Contribution",
+                            "Total Grant Funding from Funders",
                             format_financial_value(total_funder, grant_currency)
                         )
                     with grant2:
                         render_financial_total(
-                            "Total Serendipalm Match",
+                            "Total Matching Funds by Serendipalm",
                             format_financial_value(
                                 total_serendipalm, grant_currency
                             )
@@ -1524,32 +1524,63 @@ with financial_tab:
                         )
 
                     contribution_order = [
-                        "Funder Contribution",
-                        "Serendipalm Matching Contribution",
+                        "Grant Funding from Funder",
+                        "Matching Funds by Serendipalm",
                     ]
-                    contribution_chart_df = (
-                        grants_df.groupby("Grant", as_index=False)[
-                            contribution_order
+                    annual_contributions_df = (
+                        grants_df.groupby(
+                            ["Funder", "Year"],
+                            as_index=False,
+                            dropna=False,
+                        )[
+                            contribution_order + ["Total Project Value"]
                         ]
                         .sum()
+                        .sort_values(
+                            ["Funder", "Year"],
+                            na_position="last",
+                        )
+                    )
+
+                    st.subheader("Annual Contributions by Funder")
+                    st.dataframe(
+                        annual_contributions_df,
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Grant Funding from Funder": (
+                                st.column_config.NumberColumn(format="%,.0f")
+                            ),
+                            "Matching Funds by Serendipalm": (
+                                st.column_config.NumberColumn(format="%,.0f")
+                            ),
+                            "Total Project Value": st.column_config.NumberColumn(
+                                format="%,.0f"
+                            ),
+                        },
+                    )
+
+                    contribution_chart_df = (
+                        annual_contributions_df[
+                            ["Funder", "Year"] + contribution_order
+                        ]
                         .melt(
-                            id_vars="Grant",
+                            id_vars=["Funder", "Year"],
                             var_name="Contribution",
                             value_name="Amount",
                         )
                     )
                     st.subheader(
-                        f"Funder and Serendipalm Contributions ({grant_currency})"
+                        f"Annual Grant and Matching Funds ({grant_currency})"
                     )
-                    contribution_chart = (
+                    contribution_chart_base = (
                         alt.Chart(contribution_chart_df)
                         .mark_bar()
                         .encode(
                             x=alt.X(
-                                "Grant:N",
-                                title="Grant",
-                                sort=grant_names,
-                                axis=alt.Axis(labelAngle=-25),
+                                "Year:O",
+                                title="Year",
+                                sort="ascending",
                             ),
                             y=alt.Y("Amount:Q", title=grant_currency),
                             color=alt.Color(
@@ -1566,7 +1597,8 @@ with financial_tab:
                                 sort=contribution_order,
                             ),
                             tooltip=[
-                                alt.Tooltip("Grant:N", title="Grant"),
+                                alt.Tooltip("Funder:N", title="Funder"),
+                                alt.Tooltip("Year:O", title="Year"),
                                 alt.Tooltip(
                                     "Contribution:N", title="Contribution"
                                 ),
@@ -1577,8 +1609,24 @@ with financial_tab:
                                 ),
                             ],
                         )
-                        .properties(height=400)
+                        .properties(height=260)
                     )
+                    if (
+                        grant_selection == "All Grants"
+                        and annual_contributions_df["Funder"].nunique() > 1
+                    ):
+                        contribution_chart = contribution_chart_base.facet(
+                            facet=alt.Facet(
+                                "Funder:N",
+                                title=None,
+                                sort=grant_names,
+                            ),
+                            columns=2,
+                        )
+                    else:
+                        contribution_chart = contribution_chart_base.properties(
+                            title=selected_grants[0]["Funder"]
+                        )
                     st.altair_chart(
                         contribution_chart,
                         use_container_width=True,
@@ -1596,10 +1644,10 @@ with financial_tab:
                         use_container_width=True,
                         hide_index=True,
                         column_config={
-                            "Funder Contribution": st.column_config.NumberColumn(
+                            "Grant Funding from Funder": st.column_config.NumberColumn(
                                 format="%,.0f"
                             ),
-                            "Serendipalm Matching Contribution": (
+                            "Matching Funds by Serendipalm": (
                                 st.column_config.NumberColumn(format="%,.0f")
                             ),
                             "Total Project Value": st.column_config.NumberColumn(
